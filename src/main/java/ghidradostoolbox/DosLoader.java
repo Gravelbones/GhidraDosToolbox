@@ -31,6 +31,7 @@ import ghidra.app.util.bin.format.mz.OldDOSHeader;
 */
 import ghidra.app.util.importer.MessageLog;
 import ghidra.app.util.opinion.AbstractLibrarySupportLoader;
+import ghidra.app.util.opinion.Loader.ImporterSettings;
 import ghidra.app.util.opinion.LoadSpec;
 import ghidra.app.util.opinion.QueryOpinionService;
 import ghidra.app.util.opinion.QueryResult;
@@ -116,9 +117,9 @@ public class DosLoader extends AbstractLibrarySupportLoader {
 
 	@Override
 	public List<Option> getDefaultOptions(ByteProvider provider, LoadSpec loadSpec,
-			DomainObject domainObject, boolean isLoadIntoProgram) {
+			DomainObject domainObject, boolean isLoadIntoProgram, boolean mirrorFsLayout) {
 		List<Option> list =
-			super.getDefaultOptions(provider, loadSpec, domainObject, isLoadIntoProgram);
+			super.getDefaultOptions(provider, loadSpec, domainObject, isLoadIntoProgram, mirrorFsLayout);
 
 		/* These only applies to first loaded program, not when we add to the program */
 		if(!isLoadIntoProgram) {
@@ -178,10 +179,19 @@ public class DosLoader extends AbstractLibrarySupportLoader {
 	}
 
 	@Override
-	public void load(ByteProvider provider, LoadSpec loadSpec, List<Option> options,
-			Program program, TaskMonitor monitor, MessageLog log)
+	public void load(Program program, ImporterSettings settings)
 			throws IOException, CancelledException {
-		FileBytes fileBytes = MemoryBlockUtils.createFileBytes(program, provider, monitor);
+		ByteProvider provider = settings.provider();
+		TaskMonitor monitor = settings.monitor();
+		MessageLog log = settings.log();
+		List<Option> options = settings.options();
+
+		FileBytes fileBytes = program.getMemory().createFileBytes(provider.getName(),
+				0,
+				provider.length(),
+				provider.getInputStream(0),
+				monitor);
+
 		AddressFactory af = program.getAddressFactory();
 		if (!(af.getDefaultAddressSpace() instanceof SegmentedAddressSpace)) {
 			throw new IOException("Selected Language must have a segmented address space.");
@@ -243,7 +253,7 @@ public class DosLoader extends AbstractLibrarySupportLoader {
 				int len = relocationType.getLength();
 				addr = addr.add(header.e_lfarlc());
 				for (int i = 0; i < relocations.size(); i++) {
-					monitor.checkCanceled();
+					monitor.checkCancelled();
 					DataUtilities.createData(program, addr.add(i * len), relocationType, -1, false,
 						DataUtilities.ClearDataMode.CHECK_FOR_SPACE);
 				}
@@ -416,16 +426,20 @@ public class DosLoader extends AbstractLibrarySupportLoader {
 					Integer.toUnsignedLong((header.e_ss() + INITIAL_SEGMENT_VAL) & 0xffff)));
 
 			for (MemoryBlock block : program.getMemory().getBlocks()) {
-				// CS should point to segment for each loaded segment
-				// In case of a data segment that is pointless but do no harm
-				// Any jump/call into the segment should be a far one				
-				SegmentedAddress start = (SegmentedAddress) block.getStart();
+				Address start = block.getStart();
+
+				// Check whether block belongs to Segmented Address Space
 				if (!(start.getAddressSpace() instanceof SegmentedAddressSpace)) {
 					continue;
 				}
+				SegmentedAddress segStart = (SegmentedAddress) start;
 
-				int csValue = start.getSegment();
-				Address end = block.getEnd();				
+				// CS should point to segment for each loaded segment
+				// In case of a data segment that is pointless but do no harm
+				// Any jump/call into the segment should be a far one
+				int csValue = segStart.getSegment();
+				Address end = block.getEnd();
+
 				context.setValue(cs, start, end, BigInteger.valueOf(csValue));
 				context.setValue(ds, start, end, BigInteger.valueOf(dsValue));
 			}
@@ -534,7 +548,7 @@ public class DosLoader extends AbstractLibrarySupportLoader {
 		BinaryReader reader = mz.getBinaryReader();
 
 		for (MzRelocation relocation : mz.getRelocations()) {
-			monitor.checkCanceled();
+			monitor.checkCancelled();
 
 			int seg = relocation.getSegment();
 			int off = relocation.getOffset();
