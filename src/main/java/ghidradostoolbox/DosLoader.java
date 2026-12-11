@@ -24,7 +24,10 @@ import ghidra.app.util.MemoryBlockUtils;
 import ghidra.app.util.Option;
 import ghidra.app.util.bin.BinaryReader;
 import ghidra.app.util.bin.ByteProvider;
+import ghidra.app.util.bin.format.ne.NewExecutable;
 import ghidra.app.util.bin.format.mz.*;
+import ghidra.app.util.bin.format.pe.PortableExecutable;
+import ghidra.app.util.bin.format.pe.PortableExecutable.SectionLayout;
 /*
 import ghidra.app.util.bin.format.mz.MzRelocation;
 import ghidra.app.util.bin.format.mz.OldDOSHeader;
@@ -116,16 +119,15 @@ public class DosLoader extends AbstractLibrarySupportLoader {
 
 	@Override
 	public List<Option> getDefaultOptions(ByteProvider provider, LoadSpec loadSpec,
-			DomainObject domainObject, boolean isLoadIntoProgram) {
+			DomainObject domainObject, boolean isLoadIntoProgram, boolean mirrorFsLayout) {
 		List<Option> list =
-			super.getDefaultOptions(provider, loadSpec, domainObject, isLoadIntoProgram);
+			super.getDefaultOptions(provider, loadSpec, domainObject, isLoadIntoProgram,
+				mirrorFsLayout);
 
 		/* These only applies to first loaded program, not when we add to the program */
 		if(!isLoadIntoProgram) {
-			list.add(new Option(CREATE_IVT_TABLE_OPTION_NAME, CREATE_IVT_TABLE_OPTION_DEFAULT,
-				Boolean.class, null));
-			list.add(new Option(CREATE_BIOS_AREA_OPTION_NAME, CREATE_BIOS_AREA_OPTION_DEFAULT,
-				Boolean.class, null));
+			list.add(new Option(CREATE_IVT_TABLE_OPTION_NAME, CREATE_IVT_TABLE_OPTION_DEFAULT));
+			list.add(new Option(CREATE_BIOS_AREA_OPTION_NAME, CREATE_BIOS_AREA_OPTION_DEFAULT));
 		}
 		return list;
 	}
@@ -163,7 +165,7 @@ public class DosLoader extends AbstractLibrarySupportLoader {
 		}
 		MzExecutable mz = new MzExecutable(provider);
 		OldDOSHeader header = mz.getHeader();
-		if (header.isDosSignature() && !header.hasNewExeHeader() && !header.hasPeHeader()) {
+		if (header.isDosSignature() && !isPe(provider) && !isNe(provider)) {
 			List<QueryResult> results =
 				QueryOpinionService.query(getName(), "" + header.e_magic(), null);
 			for (QueryResult result : results) {
@@ -178,17 +180,20 @@ public class DosLoader extends AbstractLibrarySupportLoader {
 	}
 
 	@Override
-	public void load(ByteProvider provider, LoadSpec loadSpec, List<Option> options,
-			Program program, TaskMonitor monitor, MessageLog log)
+	public void load(Program program, ImporterSettings settings)
 			throws IOException, CancelledException {
-		FileBytes fileBytes = MemoryBlockUtils.createFileBytes(program, provider, monitor);
+
+		MessageLog log = settings.log();
+		TaskMonitor monitor = settings.monitor();
+
+		FileBytes fileBytes = MemoryBlockUtils.createFileBytes(program, settings.provider(), monitor);
 		AddressFactory af = program.getAddressFactory();
 		if (!(af.getDefaultAddressSpace() instanceof SegmentedAddressSpace)) {
 			throw new IOException("Selected Language must have a segmented address space.");
 		}
 
 		SegmentedAddressSpace space = (SegmentedAddressSpace) af.getDefaultAddressSpace();
-		MzExecutable mz = new MzExecutable(provider);
+		MzExecutable mz = new MzExecutable(settings.provider());
 		
 		try {
 			Set<RelocationFixup> relocationFixups = getRelocationFixups(space, mz, log, monitor);
@@ -198,7 +203,7 @@ public class DosLoader extends AbstractLibrarySupportLoader {
 			processRelocations(program, space, mz, relocationFixups, log, monitor);
 			processEntryPoint(program, space, mz, log, monitor);
 			processRegisters(program, mz, log, monitor);
-			processHeaderStructures(program, space, mz, log, monitor, fileBytes, options);
+			processHeaderStructures(program, space, mz, log, monitor, fileBytes, settings.options());
 		}
 		catch (CancelledException e) {
 			return;
@@ -208,6 +213,37 @@ public class DosLoader extends AbstractLibrarySupportLoader {
 		}
 		catch (Exception e) {
 			throw new IOException(e);
+		}
+	}
+
+	/**
+	 * {@return true if the given {@link ByteProvider} contains a PE binary}
+	 * 
+	 * @param provider The {@link ByteProvider} to check
+	 */
+	private boolean isPe(ByteProvider provider) {
+		try {
+			PortableExecutable pe =
+				new PortableExecutable(provider, SectionLayout.FILE, false, false);
+			return pe.getNTHeader() != null;
+		}
+		catch (IOException e) {
+			return false;
+		}
+	}
+
+	/**
+	 * {@return true if the given {@link ByteProvider} contains an NE binary}
+	 * 
+	 * @param provider The {@link ByteProvider} to check
+	 */
+	private boolean isNe(ByteProvider provider) {
+		try {
+			NewExecutable ne = new NewExecutable(provider, null);
+			return ne.getWindowsHeader() != null;
+		}
+		catch (IOException e) {
+			return false;
 		}
 	}
 
@@ -243,7 +279,7 @@ public class DosLoader extends AbstractLibrarySupportLoader {
 				int len = relocationType.getLength();
 				addr = addr.add(header.e_lfarlc());
 				for (int i = 0; i < relocations.size(); i++) {
-					monitor.checkCanceled();
+					monitor.checkCancelled();
 					DataUtilities.createData(program, addr.add(i * len), relocationType, -1, false,
 						DataUtilities.ClearDataMode.CHECK_FOR_SPACE);
 				}
@@ -534,7 +570,7 @@ public class DosLoader extends AbstractLibrarySupportLoader {
 		BinaryReader reader = mz.getBinaryReader();
 
 		for (MzRelocation relocation : mz.getRelocations()) {
-			monitor.checkCanceled();
+			monitor.checkCancelled();
 
 			int seg = relocation.getSegment();
 			int off = relocation.getOffset();
