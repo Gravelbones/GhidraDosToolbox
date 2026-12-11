@@ -2,7 +2,7 @@ package ghidradostoolbox;
 
 /* ###
  * IP: GHIDRA
- * Modified By: Morten Rønne
+ * Modified By: Morten RÃ¸nne
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
